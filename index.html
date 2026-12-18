@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<title>Flight Instrument</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05080c; color: #ccc; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  #app { display: flex; flex-direction: column; height: 100%; }
+  #stage { flex: 1; min-height: 0; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: #10151b; border-top: 1px solid #222b35; }
+  #status { flex: 1; font-size: 13px; color: #9fb0c0; }
+  button { font-size: 14px; padding: 9px 13px; border: 0; border-radius: 8px; background: #1f6feb; color: #fff; }
+  button.sec { background: #2b3540; }
+  #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px; text-align: center; background: rgba(0,0,0,.92); font-size: 16px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage"><canvas id="cv"></canvas></div>
+  <div id="bar">
+    <div id="status">연결 안 됨</div>
+    <div id="ver" style="font-size:11px;color:#56636f">PFD v2</div>
+    <button id="btnConnect">연결</button>
+    <button id="btnZero" class="sec">고도 0</button>
+    <button id="btnDemo" class="sec">데모</button>
+  </div>
+</div>
+<div id="msg"></div>
+
+<script>
+"use strict";
+const DEVICE_NAME = "RPi5-Instrument";
+const SERVICE = "12345678-1234-5678-1234-56789abcdef0";
+const CHAR    = "12345678-1234-5678-1234-56789abcdef1";
+const D2R = Math.PI / 180;
+const FONT = "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif";
+const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,'Roboto Mono','DejaVu Sans Mono',monospace";
+
+const st = { roll: 0, pitch: 0, heading: 0, temp: 0, alt: 0, press: 0, vs: 0, has: false };
+let altRaw = 0, altOffset = 0;
+const hist = [];
+
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const $status = document.getElementById("status");
+const setStatus = s => { $status.textContent = s; };
+
+/* ---------------- drawing helpers ---------------- */
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const r = cv.getBoundingClientRect();
+  cv.width = Math.round(r.width * dpr);
+  cv.height = Math.round(r.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+
+function txt(s, x, y, size, color, align, weight, fam) {
+  ctx.font = (weight || "normal") + " " + size + "px " + (fam || FONT);
+  ctx.fillStyle = color; ctx.textAlign = align || "center"; ctx.textBaseline = "middle";
+  ctx.fillText(String(s), x, y);
+}
+function rrect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);         ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+const pad2 = n => String(n).padStart(2, "0");
+const sgn = (v, d) => (v >= 0 ? "+" : "") + v.toFixed(d);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+/* ---------------- main layout ---------------- */
+function draw() {
+  const w = cv.clientWidth, h = cv.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = "#05080c"; ctx.fillRect(0, 0, w, h);
+
+  if (w > h) {                                    // landscape
+    const pw = w * 0.66;
+    pfd(0, 0, pw, h);
+    const aw = w - pw;
+    const r = Math.min(aw * 0.40, h * 0.23);
+    hsi(pw + aw / 2, h * 0.34, r);
+    cards(pw + 10, h * 0.66, aw - 20, h * 0.32, 2, 2);
+  } else {                                        // portrait
+    const ph = h * 0.56, ah = h - ph;
+    pfd(0, 0, w, ph);
+    const r = Math.min(w * 0.31, ah * 0.31);
+    hsi(w / 2, ph + ah * 0.50, r);
+    cards(8, ph + ah * 0.84, w - 16, ah * 0.14, 4, 1);
+  }
+  requestAnimationFrame(draw);
+}
+
+/* ---------------- PFD (attitude + tapes) ---------------- */
+function pfd(x, y, W, H) {
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x, y, W, H); ctx.clip();
+  const cx = x + W / 2, cy = y + H * 0.46, k = H / 50, big = Math.max(W, H) * 2;
+
+  // sky / ground + pitch ladder
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(-st.roll * D2R);
+  const off = st.pitch * k;                       // nose up -> horizon goes down
+  let g = ctx.createLinearGradient(0, off - H * 0.8, 0, off);
+  g.addColorStop(0, "#0d4585"); g.addColorStop(1, "#63b4f0");
+  ctx.fillStyle = g; ctx.fillRect(-big, -big + off, 2 * big, big);
+  g = ctx.createLinearGradient(0, off, 0, off + H * 0.8);
+  g.addColorStop(0, "#9c6c37"); g.addColorStop(1, "#37220e");
+  ctx.fillStyle = g; ctx.fillRect(-big, off, 2 * big, big);
+
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-big, off); ctx.lineTo(big, off); ctx.stroke();
+  const fs = Math.max(11, H * 0.03);
+  for (let p = -60; p <= 60; p += 2.5) {
+    if (p === 0) continue;
+    const yy = off - p * k;
+    if (Math.abs(yy) > H) continue;
+    const major = p % 10 === 0, mid = p % 5 === 0;
+    const half = W * (major ? 0.11 : mid ? 0.06 : 0.03);
+    ctx.beginPath(); ctx.moveTo(-half, yy); ctx.lineTo(half, yy); ctx.stroke();
+    if (major) {
+      txt(Math.abs(p), -half - fs * 1.2, yy, fs, "#fff", "center", "600");
+      txt(Math.abs(p), half + fs * 1.2, yy, fs, "#fff", "center", "600");
+    }
+  }
+  ctx.restore();
+
+  // roll scale (turns with the horizon) + fixed pointer
+  const R = H * 0.36;
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(-st.roll * D2R);
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, 0, R, -Math.PI / 2 - 60 * D2R, -Math.PI / 2 + 60 * D2R); ctx.stroke();
+  for (const a of [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60]) {
+    const len = (a % 30 === 0 || Math.abs(a) === 45) ? R * 0.10 : R * 0.06;
+    ctx.save(); ctx.rotate(a * D2R);
+    ctx.beginPath(); ctx.moveTo(0, -R); ctx.lineTo(0, -R - len); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+  ctx.fillStyle = "#ffd400"; ctx.strokeStyle = "#000"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(cx, cy - R + 2); ctx.lineTo(cx - R * 0.06, cy - R + R * 0.12); ctx.lineTo(cx + R * 0.06, cy - R + R * 0.12);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+
+  // fixed aircraft symbol
+  const wing = W * 0.20, in_ = W * 0.07, drop = H * 0.03;
+  for (const pass of [0, 1]) {
+    ctx.strokeStyle = pass === 0 ? "#000" : "#ffd400";
+    ctx.lineWidth = pass === 0 ? 9 : 5; ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(cx - wing, cy); ctx.lineTo(cx - in_, cy); ctx.lineTo(cx - in_, cy + drop);
+    ctx.moveTo(cx + wing, cy); ctx.lineTo(cx + in_, cy); ctx.lineTo(cx + in_, cy + drop);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#ffd400"; ctx.strokeStyle = "#000"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(cx, cy, 4, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+
+  vsiTape(x, y, W, H);
+  altTape(x, y, W, H);
+  headingTape(x, y, W, H);
+
+  if (!st.has) {
+    rrect(cx - W * 0.2, y + H * 0.05, W * 0.4, H * 0.055, 6);
+    ctx.fillStyle = "rgba(0,0,0,.7)"; ctx.fill();
+    txt("NO DATA", cx, y + H * 0.0775, Math.max(13, H * 0.035), "#ffd400", "center", "bold");
+  }
+  ctx.restore();
+}
+
+function tapeGeom(x, y, W, H) {
+  const ty = y + H * 0.13;
+  return { ty, th: H * 0.60, mid: ty + H * 0.30 };
+}
+
+function altTape(x, y, W, H) {
+  const { ty, th, mid } = tapeGeom(x, y, W, H);
+  const tw = Math.max(76, W * 0.20), tx = x + W - tw - W * 0.012, ppu = th / 100; // 100 m visible
+  const fs = Math.max(11, H * 0.03);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(tx, ty, tw, th); ctx.clip();
+  ctx.fillStyle = "rgba(8,12,18,.80)"; ctx.fillRect(tx, ty, tw, th);
+  for (let v = Math.floor((st.alt - 52) / 5) * 5; v <= st.alt + 52; v += 5) {
+    const yy = mid - (v - st.alt) * ppu;
+    const major = (((v % 20) + 20) % 20) === 0;
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = major ? 2 : 1;
+    ctx.beginPath(); ctx.moveTo(tx, yy); ctx.lineTo(tx + tw * (major ? 0.22 : 0.12), yy); ctx.stroke();
+    if (major) txt(v, tx + tw * 0.30, yy, fs, "#fff", "left", "600", MONO);
+  }
+  ctx.restore();
+  ctx.strokeStyle = "#5b6773"; ctx.lineWidth = 1; ctx.strokeRect(tx, ty, tw, th);
+  txt("ALT  m", tx + tw / 2, ty - fs * 0.9, fs * 0.9, "#9fb0c0", "center", "600");
+
+  const bh = Math.max(26, th * 0.095), bw = tw + 8, bx = tx - 8;
+  rrect(bx, mid - bh / 2, bw, bh, 4);
+  ctx.fillStyle = "#000"; ctx.fill(); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = "#fff"; ctx.beginPath();
+  ctx.moveTo(bx - 7, mid); ctx.lineTo(bx, mid - 6); ctx.lineTo(bx, mid + 6); ctx.closePath(); ctx.fill();
+  txt(st.alt.toFixed(1), bx + bw / 2, mid, Math.min(bh * 0.62, bw / 4.2), "#fff", "center", "bold", MONO);
+}
+
+function vsiTape(x, y, W, H) {
+  const { ty, th, mid } = tapeGeom(x, y, W, H);
+  const vw = Math.max(44, W * 0.085), vx = x + W * 0.02;
+  const fs = Math.max(10, H * 0.026), half = th / 2 * 0.92;
+  ctx.fillStyle = "rgba(8,12,18,.80)"; ctx.fillRect(vx, ty, vw, th);
+  ctx.strokeStyle = "#5b6773"; ctx.lineWidth = 1; ctx.strokeRect(vx, ty, vw, th);
+  for (let s = -5; s <= 5; s++) {
+    const yy = mid - s / 5 * half;
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = s % 5 === 0 ? 2 : 1;
+    ctx.beginPath(); ctx.moveTo(vx + vw, yy); ctx.lineTo(vx + vw - vw * (s % 5 === 0 || s === 0 ? 0.35 : 0.2), yy); ctx.stroke();
+    if (s !== 0 && Math.abs(s) % 2 === 0 || Math.abs(s) === 5 || s === 0)
+      txt(Math.abs(s), vx + vw * 0.28, yy, fs, "#fff", "center", "600", MONO);
+  }
+  const vv = clamp(st.vs, -5, 5), py = mid - vv / 5 * half;
+  ctx.fillStyle = "#ff4fd8"; ctx.beginPath();
+  ctx.moveTo(vx + vw, py); ctx.lineTo(vx + vw * 0.45, py - 7); ctx.lineTo(vx + vw * 0.45, py + 7); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "#ff4fd8"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(vx + vw, py); ctx.lineTo(vx + vw * 0.9, py); ctx.stroke();
+  txt("V/S m/s", vx + vw / 2, ty - fs * 0.9, fs * 0.9, "#9fb0c0", "center", "600");
+  txt(sgn(st.vs, 1), vx + vw / 2, ty + th + fs * 1.1, fs * 1.1, "#ff4fd8", "center", "bold", MONO);
+}
+
+function headingTape(x, y, W, H) {
+  const sh = H * 0.115, sy = y + H - sh;
+  ctx.fillStyle = "rgba(8,12,18,.85)"; ctx.fillRect(x, sy, W, sh);
+  ctx.strokeStyle = "#5b6773"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x, sy); ctx.lineTo(x + W, sy); ctx.stroke();
+
+  const cx = x + W / 2, span = 70, ppd = W / span, fs = Math.max(12, sh * 0.34);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x, sy, W, sh); ctx.clip();
+  const first = Math.ceil((st.heading - span / 2) / 5) * 5;
+  for (let a = first; a <= st.heading + span / 2; a += 5) {
+    const xx = cx + (a - st.heading) * ppd;
+    const n = ((a % 360) + 360) % 360;
+    const major = n % 10 === 0;
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = major ? 2 : 1;
+    ctx.beginPath(); ctx.moveTo(xx, sy); ctx.lineTo(xx, sy + sh * (major ? 0.26 : 0.15)); ctx.stroke();
+    if (major) {
+      const lab = n === 0 ? "N" : n === 90 ? "E" : n === 180 ? "S" : n === 270 ? "W" : pad2(n / 10);
+      txt(lab, xx, sy + sh * 0.62, fs, n % 90 === 0 ? "#ffd400" : "#fff", "center", "600", MONO);
+    }
+  }
+  ctx.restore();
+
+  const bw = Math.max(64, W * 0.17), bh = sh * 0.62, bx = cx - bw / 2, by = sy - bh - 9;
+  rrect(bx, by, bw, bh, 4);
+  ctx.fillStyle = "#000"; ctx.fill(); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
+  const hd = ((Math.round(st.heading) % 360) + 360) % 360;
+  txt(String(hd).padStart(3, "0") + "°", cx, by + bh / 2, bh * 0.66, "#fff", "center", "bold", MONO);
+  ctx.fillStyle = "#ffd400"; ctx.beginPath();           // pointer between box and tape
+  ctx.moveTo(cx, sy + 1); ctx.lineTo(cx - 7, sy - 8); ctx.lineTo(cx + 7, sy - 8); ctx.closePath(); ctx.fill();
+}
+
+/* ---------------- compass rose (HSI style) ---------------- */
+function hsi(cx, cy, r) {
+  ctx.fillStyle = "#0a0e13";
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.fill();
+
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(-st.heading * D2R);
+  for (let a = 0; a < 360; a += 5) {
+    const l30 = a % 30 === 0, l10 = a % 10 === 0;
+    const len = l30 ? r * 0.13 : l10 ? r * 0.09 : r * 0.05;
+    ctx.save(); ctx.rotate(a * D2R);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = l30 ? 2.5 : 1.2;
+    ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(0, -r + len); ctx.stroke();
+    if (l30) {
+      const lab = a === 0 ? "N" : a === 90 ? "E" : a === 180 ? "S" : a === 270 ? "W" : String(a / 10);
+      const card = a % 90 === 0;
+      txt(lab, 0, -r + len + r * 0.14, r * (card ? 0.20 : 0.15), card ? "#ffd400" : "#fff", "center", "bold");
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+
+  ctx.strokeStyle = "#4a5663"; ctx.lineWidth = Math.max(2, r * 0.03);
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.stroke();
+
+  // lubber line
+  ctx.fillStyle = "#ffd400"; ctx.strokeStyle = "#000"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(cx, cy - r + 2); ctx.lineTo(cx - r * 0.07, cy - r - r * 0.10); ctx.lineTo(cx + r * 0.07, cy - r - r * 0.10);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+
+  // aircraft symbol
+  ctx.strokeStyle = "#4fd8ff"; ctx.lineWidth = Math.max(2, r * 0.045); ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r * 0.38); ctx.lineTo(cx, cy + r * 0.30);
+  ctx.moveTo(cx - r * 0.28, cy + r * 0.02); ctx.lineTo(cx + r * 0.28, cy + r * 0.02);
+  ctx.moveTo(cx - r * 0.11, cy + r * 0.28); ctx.lineTo(cx + r * 0.11, cy + r * 0.28);
+  ctx.stroke();
+
+  // digital heading box
+  const hd = ((Math.round(st.heading) % 360) + 360) % 360;
+  const bw = r * 0.95, bh = r * 0.30, bx = cx - bw / 2, by = cy - r - r * 0.12 - bh;
+  rrect(bx, by, bw, bh, 5);
+  ctx.fillStyle = "#000"; ctx.fill(); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
+  txt(String(hd).padStart(3, "0") + "°", cx, by + bh / 2, bh * 0.68, "#fff", "center", "bold", MONO);
+  txt("HDG", bx - 4, by + bh / 2, bh * 0.38, "#9fb0c0", "right", "600");
+}
+
+/* ---------------- info cards ---------------- */
+function cards(x, y, W, H, cols, rows) {
+  const items = [
+    ["TEMP \u00B0C", st.temp.toFixed(1)],
+    ["PRESS hPa", st.press.toFixed(1)],
+    ["ROLL \u00B0", sgn(st.roll, 1)],
+    ["PITCH \u00B0", sgn(st.pitch, 1)],
+  ];
+  const gap = 6, cw = (W - gap * (cols - 1)) / cols, ch = (H - gap * (rows - 1)) / rows;
+  items.forEach((it, i) => {
+    const cx0 = x + (i % cols) * (cw + gap), cy0 = y + Math.floor(i / cols) * (ch + gap);
+    rrect(cx0, cy0, cw, ch, 8);
+    ctx.fillStyle = "#0e141b"; ctx.fill(); ctx.strokeStyle = "#26303b"; ctx.lineWidth = 1; ctx.stroke();
+    const ls = Math.min(ch * 0.26, cw * 0.15, 15);
+    txt(it[0], cx0 + cw / 2, cy0 + ch * 0.26, Math.max(9, ls), "#8ea0b2", "center", "600");
+    const vsz = Math.min(ch * 0.46, cw / (it[1].length * 0.62 + 0.2));
+    txt(it[1], cx0 + cw / 2, cy0 + ch * 0.65, vsz, st.has ? "#4fd8ff" : "#4a5663", "center", "bold", MONO);
+  });
+}
+
+/* ---------------- data ---------------- */
+function apply(roll, pitch, heading, temp, alt, press) {
+  const now = performance.now() / 1000;
+  hist.push([now, alt]);
+  while (hist.length > 1 && now - hist[0][0] > 2) hist.shift();
+  const d = now - hist[0][0];
+  if (d > 0.5) st.vs += ((alt - hist[0][1]) / d - st.vs) * 0.3;
+
+  altRaw = alt;
+  st.roll = roll; st.pitch = pitch; st.heading = heading;
+  st.temp = temp; st.alt = alt - altOffset; st.press = press; st.has = true;
+}
+
+function parse(dv) {
+  if (dv.byteLength < 14) return;
+  apply(
+    dv.getInt16(0, true) / 100,
+    dv.getInt16(2, true) / 100,
+    dv.getInt16(4, true) / 10,
+    dv.getInt16(6, true) / 100,
+    dv.getInt32(8, true) / 100,
+    dv.getUint16(12, true) / 10
+  );
+}
+
+/* ---------------- Bluetooth ---------------- */
+let device = null, userDisconnect = false, demoTimer = null;
+
+async function openGatt() {
+  setStatus("연결 중...");
+  const server = await device.gatt.connect();
+  const svc = await server.getPrimaryService(SERVICE);
+  const chr = await svc.getCharacteristic(CHAR);
+  chr.addEventListener("characteristicvaluechanged", e => parse(e.target.value));
+  await chr.startNotifications();
+  setStatus("연결됨: " + (device.name || DEVICE_NAME));
+}
+
+function retry() {
+  if (userDisconnect || !device) return;
+  setStatus("연결 끊김, 재연결 중...");
+  setTimeout(async () => {
+    try { await openGatt(); } catch (e) { retry(); }
+  }, 2000);
+}
+
+async function connect() {
+  stopDemo();
+  userDisconnect = false;
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ name: DEVICE_NAME }],
+      optionalServices: [SERVICE],
+    });
+    device.addEventListener("gattserverdisconnected", retry);
+    await openGatt();
+    keepAwake();
+  } catch (e) {
+    if (e && e.name === "NotFoundError") setStatus("기기 선택이 취소되었습니다");
+    else setStatus("연결 실패: " + (e && e.message ? e.message : e));
+  }
+}
+
+let wakeLock = null;
+async function keepAwake() {
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && device) keepAwake(); });
+
+/* ---------------- demo ---------------- */
+function startDemo() {
+  if (demoTimer) return stopDemo();
+  userDisconnect = true;
+  if (device && device.gatt.connected) device.gatt.disconnect();
+  const t0 = performance.now();
+  setStatus("데모 모드 (가짜 데이터)");
+  demoTimer = setInterval(() => {
+    const t = (performance.now() - t0) / 1000;
+    const alt = 100 + 15 * Math.sin(t * 0.25);
+    apply(25 * Math.sin(t * 0.7), 12 * Math.sin(t * 0.5), (t * 20 + 40) % 360,
+          22 + 1.5 * Math.sin(t * 0.1), alt, 1013.25 * Math.pow(1 - alt / 44330, 5.255));
+  }, 100);
+}
+function stopDemo() {
+  if (!demoTimer) return;
+  clearInterval(demoTimer); demoTimer = null;
+  st.has = false; hist.length = 0; st.vs = 0;
+  setStatus("연결 안 됨");
+}
+
+/* ---------------- UI ---------------- */
+document.getElementById("btnConnect").onclick = connect;
+document.getElementById("btnDemo").onclick = startDemo;
+document.getElementById("btnZero").onclick = () => { altOffset = altRaw; st.alt = 0; };
+
+const msg = document.getElementById("msg");
+const wantDemo = location.search.indexOf("demo") >= 0;
+if (!navigator.bluetooth && !wantDemo) {
+  msg.style.display = "flex";
+  msg.innerHTML = "이 브라우저는 Web Bluetooth를 지원하지 않습니다.<br>안드로이드의 <b>크롬</b> 또는 삼성 인터넷으로 열어 주세요.<br>(아이폰 사파리는 지원하지 않습니다)<br><br>" +
+    "<button id='close'>데모만 보기</button>";
+  document.getElementById("close").onclick = () => { msg.style.display = "none"; startDemo(); };
+}
+
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+
+resize();
+requestAnimationFrame(draw);
+if (wantDemo) startDemo();
+</script>
+</body>
+</html>
