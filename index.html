@@ -12,9 +12,15 @@
   #app { display: flex; flex-direction: column; height: 100%; }
   #stage { flex: 1; min-height: 0; }
   canvas { width: 100%; height: 100%; display: block; }
-  #bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: #10151b; border-top: 1px solid #222b35; }
-  #status { flex: 1; font-size: 13px; color: #9fb0c0; }
-  button { font-size: 14px; padding: 9px 13px; border: 0; border-radius: 8px; background: #1f6feb; color: #fff; }
+  #bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); background: #10151b; border-top: 1px solid #222b35; }
+  #top { flex: 1 1 100%; display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #9fb0c0; min-width: 0; }
+  #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #ver { color: #56636f; margin-left: 8px; flex: none; font-size: 11px; }
+  button { flex: 1 1 0; font-size: 14px; padding: 9px 6px; border: 0; border-radius: 8px; background: #1f6feb; color: #fff; }
+  @media (orientation: landscape) {
+    #top { flex: 1 1 0; }
+    button { flex: 0 0 auto; padding: 9px 12px; }
+  }
   button.sec { background: #2b3540; }
   #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px; text-align: center; background: rgba(0,0,0,.92); font-size: 16px; line-height: 1.6; }
 </style>
@@ -23,11 +29,12 @@
 <div id="app">
   <div id="stage"><canvas id="cv"></canvas></div>
   <div id="bar">
-    <div id="status">연결 안 됨</div>
-    <div id="ver" style="font-size:11px;color:#56636f">PFD v2</div>
+    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v3</div></div>
     <button id="btnConnect">연결</button>
     <button id="btnZero" class="sec">고도 0</button>
     <button id="btnDemo" class="sec">데모</button>
+    <button id="btnView" class="sec">궤적</button>
+    <button id="btnClr" class="sec" style="display:none">지움</button>
   </div>
 </div>
 <div id="msg"></div>
@@ -87,14 +94,20 @@ function draw() {
     pfd(0, 0, pw, h);
     const aw = w - pw;
     const r = Math.min(aw * 0.40, h * 0.23);
-    hsi(pw + aw / 2, h * 0.34, r);
-    cards(pw + 10, h * 0.66, aw - 20, h * 0.32, 2, 2);
+    if (view === 1) trackPanel(pw + 6, 6, aw - 12, h - 12);
+    else {
+      hsi(pw + aw / 2, h * 0.34, r);
+      cards(pw + 10, h * 0.66, aw - 20, h * 0.32, 2, 2);
+    }
   } else {                                        // portrait
     const ph = h * 0.56, ah = h - ph;
     pfd(0, 0, w, ph);
     const r = Math.min(w * 0.31, ah * 0.31);
-    hsi(w / 2, ph + ah * 0.50, r);
-    cards(8, ph + ah * 0.84, w - 16, ah * 0.14, 4, 1);
+    if (view === 1) trackPanel(8, ph + 6, w - 16, ah - 12);
+    else {
+      hsi(w / 2, ph + ah * 0.50, r);
+      cards(8, ph + ah * 0.84, w - 16, ah * 0.14, 4, 1);
+    }
   }
   requestAnimationFrame(draw);
 }
@@ -308,8 +321,8 @@ function hsi(cx, cy, r) {
 }
 
 /* ---------------- info cards ---------------- */
-function cards(x, y, W, H, cols, rows) {
-  const items = [
+function cards(x, y, W, H, cols, rows, custom) {
+  const items = custom || [
     ["TEMP \u00B0C", st.temp.toFixed(1)],
     ["PRESS hPa", st.press.toFixed(1)],
     ["ROLL \u00B0", sgn(st.roll, 1)],
@@ -323,8 +336,157 @@ function cards(x, y, W, H, cols, rows) {
     const ls = Math.min(ch * 0.26, cw * 0.15, 15);
     txt(it[0], cx0 + cw / 2, cy0 + ch * 0.26, Math.max(9, ls), "#8ea0b2", "center", "600");
     const vsz = Math.min(ch * 0.46, cw / (it[1].length * 0.62 + 0.2));
-    txt(it[1], cx0 + cw / 2, cy0 + ch * 0.65, vsz, st.has ? "#4fd8ff" : "#4a5663", "center", "bold", MONO);
+    txt(it[1], cx0 + cw / 2, cy0 + ch * 0.65, vsz, (it[2] !== undefined ? it[2] : st.has) ? "#4fd8ff" : "#4a5663", "center", "bold", MONO);
   });
+}
+
+/* ---------------- GPS track (phone GPS) ---------------- */
+let view = 0, watchId = null, gpsDirty = false;
+const newGps = () => ({ has: false, lat: 0, lon: 0, acc: 0, speed: null, course: null, dist: 0, pts: [], err: "" });
+const gpsReal = newGps();
+let gps = gpsReal;                      // swapped for a fake one in demo mode
+
+function hav(a1, o1, a2, o2) {
+  const dLa = (a2 - a1) * D2R, dLo = (o2 - o1) * D2R;
+  const s = Math.sin(dLa / 2) ** 2 + Math.cos(a1 * D2R) * Math.cos(a2 * D2R) * Math.sin(dLo / 2) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(s));
+}
+
+function pushPoint(g, lat, lon, acc, speed, course) {
+  g.has = true; g.err = ""; g.lat = lat; g.lon = lon; g.acc = acc;
+  g.speed = (speed != null && !isNaN(speed)) ? speed : null;
+  if (course != null && !isNaN(course) && g.speed != null && g.speed > 0.8) g.course = course;
+  if (acc > 40) return;                 // ignore very inaccurate fixes
+  const last = g.pts[g.pts.length - 1];
+  if (last) {
+    const d = hav(last[0], last[1], lat, lon);
+    if (d < Math.max(2, acc * 0.5)) return;   // ignore GPS jitter while standing still
+    g.dist += d;
+  }
+  g.pts.push([lat, lon]);
+  if (g.pts.length > 4000) g.pts = g.pts.filter((_, i) => i % 2 === 0);
+  if (g === gpsReal) gpsDirty = true;
+}
+
+function gpsStart() {
+  if (watchId !== null) return;
+  if (!navigator.geolocation) { gpsReal.err = "이 브라우저는 위치 기능을 지원하지 않습니다"; return; }
+  gpsReal.err = "GPS 신호 대기 중...";
+  watchId = navigator.geolocation.watchPosition(
+    p => { const c = p.coords; pushPoint(gpsReal, c.latitude, c.longitude, c.accuracy || 0, c.speed, c.heading); },
+    e => { gpsReal.err = e.code === 1 ? "위치 권한이 거부되었습니다 (브라우저 설정에서 허용해 주세요)"
+                        : e.code === 3 ? "GPS 신호 대기 중..." : "위치를 가져올 수 없습니다"; },
+    { enableHighAccuracy: true, maximumAge: 1000, timeout: 30000 });
+}
+
+function loadTrack() {
+  try {
+    const o = JSON.parse(localStorage.getItem("fi_track") || "null");
+    if (o && Array.isArray(o.pts)) { gpsReal.pts = o.pts; gpsReal.dist = o.dist || 0; }
+  } catch (e) {}
+}
+setInterval(() => {
+  if (!gpsDirty) return;
+  gpsDirty = false;
+  try { localStorage.setItem("fi_track", JSON.stringify({ pts: gpsReal.pts, dist: gpsReal.dist })); } catch (e) {}
+}, 10000);
+
+// fake figure-eight path for demo mode
+function demoPos(t) { const u = t * 0.04; return [37.5665 + 0.0008 * Math.sin(2 * u), 126.9780 + 0.0010 * Math.sin(u)]; }
+function feedDemoGps(g, t) {
+  const a = demoPos(t - 0.5), b = demoPos(t + 0.5), p = demoPos(t);
+  const dx = (b[1] - a[1]) * 111320 * Math.cos(p[0] * D2R), dy = (b[0] - a[0]) * 110540;
+  pushPoint(g, p[0], p[1], 5, Math.hypot(dx, dy), (Math.atan2(dx, dy) / D2R + 360) % 360);
+}
+function seedDemoGps(g) { for (let t = -150; t <= 0; t += 1) feedDemoGps(g, t); }
+
+function nice(v) {
+  const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
+  return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
+}
+const fmtLen = m => m >= 1000 ? (m / 1000).toFixed(m >= 10000 ? 0 : 2) + " km" : Math.round(m) + " m";
+
+function trackPanel(x, y, W, H) {
+  rrect(x, y, W, H, 10);
+  ctx.fillStyle = "#0b1016"; ctx.fill(); ctx.strokeStyle = "#26303b"; ctx.lineWidth = 1; ctx.stroke();
+
+  const g = gps, ih = H * 0.30;
+  const mx = x + 6, my = y + 6, mw = W - 12, mh = H - ih - 12;
+  const all = g.has ? g.pts.concat([[g.lat, g.lon]]) : g.pts;
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(mx, my, mw, mh); ctx.clip();
+  if (all.length === 0) {
+    txt(g.err || "GPS 대기 중...", mx + mw / 2, my + mh / 2, Math.max(12, Math.min(mw, mh) * 0.055), "#9fb0c0", "center", "600");
+  } else {
+    let la0 = 0, lo0 = 0;
+    for (const p of all) { la0 += p[0]; lo0 += p[1]; }
+    la0 /= all.length; lo0 /= all.length;
+    const kx = 111320 * Math.cos(la0 * D2R), ky = 110540;
+    const P = all.map(p => [(p[1] - lo0) * kx, (p[0] - la0) * ky]);
+    let x0 = 1e18, x1 = -1e18, y0 = 1e18, y1 = -1e18;
+    for (const p of P) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+    const spanX = Math.max(x1 - x0, 40) * 1.25, spanY = Math.max(y1 - y0, 40) * 1.25;
+    const sc = Math.min(mw / spanX, mh / spanY);
+    const cX = (x0 + x1) / 2, cY = (y0 + y1) / 2, ox = mx + mw / 2, oy = my + mh / 2;
+    const sx = X => ox + (X - cX) * sc, sy = Y => oy - (Y - cY) * sc;
+
+    // grid
+    const step = nice(Math.max(mw, mh) / sc / 5);
+    ctx.strokeStyle = "#17212b"; ctx.lineWidth = 1;
+    for (let X = Math.ceil((cX - mw / 2 / sc) / step) * step; X <= cX + mw / 2 / sc; X += step) {
+      ctx.beginPath(); ctx.moveTo(sx(X), my); ctx.lineTo(sx(X), my + mh); ctx.stroke();
+    }
+    for (let Y = Math.ceil((cY - mh / 2 / sc) / step) * step; Y <= cY + mh / 2 / sc; Y += step) {
+      ctx.beginPath(); ctx.moveTo(mx, sy(Y)); ctx.lineTo(mx + mw, sy(Y)); ctx.stroke();
+    }
+
+    // track line
+    ctx.strokeStyle = "#4fd8ff"; ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.beginPath();
+    P.forEach((p, i) => { if (i === 0) ctx.moveTo(sx(p[0]), sy(p[1])); else ctx.lineTo(sx(p[0]), sy(p[1])); });
+    ctx.stroke();
+
+    // start point
+    ctx.fillStyle = "#4cd964"; ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(sx(P[0][0]), sy(P[0][1]), 5, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+
+    // current position (arrow if direction is known)
+    const cur = P[P.length - 1];
+    const dir = g.course != null ? g.course : (st.has ? st.heading : null);
+    ctx.save(); ctx.translate(sx(cur[0]), sy(cur[1]));
+    ctx.fillStyle = "#ffd400"; ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5;
+    if (dir != null) {
+      ctx.rotate(dir * D2R);
+      ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(-8, 9); ctx.lineTo(0, 4); ctx.lineTo(8, 9); ctx.closePath();
+    } else {
+      ctx.beginPath(); ctx.arc(0, 0, 6, 0, 2 * Math.PI);
+    }
+    ctx.fill(); ctx.stroke(); ctx.restore();
+
+    // scale bar
+    const len = nice(mw * 0.28 / sc), px = len * sc, bx = mx + 10, by = my + mh - 12;
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(bx, by - 5); ctx.lineTo(bx, by); ctx.lineTo(bx + px, by); ctx.lineTo(bx + px, by - 5); ctx.stroke();
+    txt(fmtLen(len), bx + px / 2, by - 11, 11, "#fff", "center", "600");
+  }
+  ctx.restore();
+
+  // north arrow
+  const nx = mx + mw - 18, ny = my + 26;
+  ctx.fillStyle = "#ff5a4f"; ctx.beginPath();
+  ctx.moveTo(nx, ny - 10); ctx.lineTo(nx - 6, ny + 4); ctx.lineTo(nx + 6, ny + 4); ctx.closePath(); ctx.fill();
+  txt("N", nx, ny - 18, 13, "#fff", "center", "bold");
+
+  const ok = g.has;
+  cards(x + 6, y + H - ih, W - 12, ih - 6, 3, 2, [
+    ["SPEED km/h", g.speed != null ? (g.speed * 3.6).toFixed(1) : "--", ok],
+    ["DIST", fmtLen(g.dist), ok],
+    ["ACC \u00B1m", ok ? String(Math.round(g.acc)) : "--", ok],
+    ["LAT", ok ? g.lat.toFixed(5) : "--", ok],
+    ["LON", ok ? g.lon.toFixed(5) : "--", ok],
+    ["POINTS", String(g.pts.length), ok],
+  ]);
 }
 
 /* ---------------- data ---------------- */
@@ -353,7 +515,7 @@ function parse(dv) {
 }
 
 /* ---------------- Bluetooth ---------------- */
-let device = null, userDisconnect = false, demoTimer = null;
+let device = null, userDisconnect = false, demoTimer = null, demoGpsTimer = null;
 
 async function openGatt() {
   setStatus("연결 중...");
@@ -403,6 +565,8 @@ function startDemo() {
   if (device && device.gatt.connected) device.gatt.disconnect();
   const t0 = performance.now();
   setStatus("데모 모드 (가짜 데이터)");
+  gps = newGps(); seedDemoGps(gps);
+  demoGpsTimer = setInterval(() => feedDemoGps(gps, (performance.now() - t0) / 1000), 1000);
   demoTimer = setInterval(() => {
     const t = (performance.now() - t0) / 1000;
     const alt = 100 + 15 * Math.sin(t * 0.25);
@@ -413,6 +577,7 @@ function startDemo() {
 function stopDemo() {
   if (!demoTimer) return;
   clearInterval(demoTimer); demoTimer = null;
+  clearInterval(demoGpsTimer); demoGpsTimer = null; gps = gpsReal;
   st.has = false; hist.length = 0; st.vs = 0;
   setStatus("연결 안 됨");
 }
@@ -421,6 +586,20 @@ function stopDemo() {
 document.getElementById("btnConnect").onclick = connect;
 document.getElementById("btnDemo").onclick = startDemo;
 document.getElementById("btnZero").onclick = () => { altOffset = altRaw; st.alt = 0; };
+
+const btnView = document.getElementById("btnView"), btnClr = document.getElementById("btnClr");
+function setView(v) {
+  view = v;
+  btnView.textContent = v ? "계기판" : "궤적";
+  btnClr.style.display = v ? "" : "none";
+  if (v) gpsStart();                    // phone GPS keeps recording after the first start
+}
+btnView.onclick = () => setView(view ? 0 : 1);
+btnClr.onclick = () => {
+  if (!confirm("이동궤적을 지울까요?")) return;
+  gps.pts = []; gps.dist = 0;
+  if (gps === gpsReal) gpsDirty = true;
+};
 
 const msg = document.getElementById("msg");
 const wantDemo = location.search.indexOf("demo") >= 0;
@@ -435,9 +614,11 @@ if ("serviceWorker" in navigator && location.protocol === "https:") {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 
+loadTrack();
 resize();
 requestAnimationFrame(draw);
 if (wantDemo) startDemo();
+if (location.search.indexOf("track") >= 0) setView(1);
 </script>
 </body>
 </html>
