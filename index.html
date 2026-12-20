@@ -12,7 +12,7 @@
   #app { display: flex; flex-direction: column; height: 100%; }
   #stage { flex: 1; min-height: 0; position: relative; }
   canvas { width: 100%; height: 100%; display: block; touch-action: none; }
-  #gmap { position: absolute; display: none; z-index: 2; border-radius: 8px; overflow: hidden; background: #0b1016; }
+  #tmap { position: absolute; display: none; z-index: 2; border-radius: 8px; overflow: hidden; background: #0b1016; }
   #zoomSl { position: absolute; display: none; z-index: 3; margin: 0; height: 28px; padding: 0 8px; box-sizing: border-box; border-radius: 14px; background: rgba(0,0,0,.45); transform: rotate(-90deg); transform-origin: center; accent-color: #4fd8ff; touch-action: none; }
   .zl { position: absolute; display: none; z-index: 3; width: 24px; text-align: center; color: #fff; font: bold 20px/20px sans-serif; text-shadow: 0 0 3px #000; pointer-events: none; }
   #bar2 { flex: 1 1 100%; display: none; gap: 8px; }
@@ -34,18 +34,18 @@
 <div id="app">
   <div id="stage">
     <canvas id="cv"></canvas>
-    <div id="gmap"></div>
+    <div id="tmap"></div>
     <input id="zoomSl" type="range" min="0" max="100" step="1" value="0" aria-label="확대/축소">
     <span id="zp" class="zl">+</span><span id="zm" class="zl">&minus;</span>
   </div>
   <div id="bar">
-    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v4</div></div>
+    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v6</div></div>
     <button id="btnConnect">연결</button>
     <button id="btnZero" class="sec">고도 0</button>
     <button id="btnDemo" class="sec">데모</button>
     <button id="btnView" class="sec">궤적</button>
     <div id="bar2">
-      <button id="btnMap" class="sec">구글지도</button>
+      <button id="btnMap" class="sec">지도</button>
       <button id="btnCtr" class="sec">중심</button>
       <button id="btnKml" class="sec">KML 저장</button>
       <button id="btnClr" class="sec">지움</button>
@@ -436,7 +436,7 @@ function trackPanel(x, y, W, H) {
   ctx.save();
   ctx.beginPath(); ctx.rect(mx, my, mw, mh); ctx.clip();
   if (mapMode) {
-    // Google Maps is shown by the #gmap element placed over this area
+    // the street map is shown by the #tmap element placed over this area
   } else if (all.length === 0) {
     txt(g.err || "GPS 대기 중...", mx + mw / 2, my + mh / 2, Math.max(12, Math.min(mw, mh) * 0.055), "#9fb0c0", "center", "600");
   } else {
@@ -499,7 +499,7 @@ function trackPanel(x, y, W, H) {
   ctx.restore();
 
   // zoom slider (DOM element placed over the right edge of the map area)
-  const sX = mx + mw - 16, sTop = my + 70, sBot = my + mh - 34;
+  const sX = mx + mw - 16, sTop = my + 70, sBot = my + mh - 48;
   place(true, mx, my, mw, mh, sX, sTop, sBot);
 
   // north arrow
@@ -519,23 +519,22 @@ function trackPanel(x, y, W, H) {
   ]);
 }
 
-/* ---------------- zoom slider, pan, Google Maps, KML ---------------- */
+/* ---------------- zoom slider, pan, street map, KML ---------------- */
 let zoomV = 0, panX = 0, panY = 0, trackRect = null, lastPlace = "";
-let mapMode = false, GM = null, gm = null, gmLine = null, gmCur = null, gmStart = null;
-let gmFollow = true, gmLoading = false, gmBad = false;
-const GKEY = "fi_gkey";
-const slEl = document.getElementById("zoomSl"), gmEl = document.getElementById("gmap");
+let mapMode = false, lMap = null, lLine = null, lCur = null, lStart = null;
+let lFollow = true, lLoading = false, lTiles = false, lCurKey = "";
+const slEl = document.getElementById("zoomSl"), tmEl = document.getElementById("tmap");
 const zpEl = document.getElementById("zp"), zmEl = document.getElementById("zm");
 const btnMap = document.getElementById("btnMap");
 
-// position the slider (and the Google Maps box) over the track area
+// position the slider (and the map box) over the track area
 function place(show, mx, my, mw, mh, sX, sTop, sBot) {
   const key = show ? [mx, my, mw, mh, mapMode ? 1 : 0].map(Math.round).join() : "off";
   if (key === lastPlace) return;
   lastPlace = key;
   const d = show ? "block" : "none";
   slEl.style.display = d; zpEl.style.display = d; zmEl.style.display = d;
-  gmEl.style.display = (show && mapMode) ? "block" : "none";
+  tmEl.style.display = (show && mapMode) ? "block" : "none";
   if (!show) return;
   const L = Math.max(60, sBot - sTop);
   slEl.style.width = L + "px";
@@ -543,17 +542,18 @@ function place(show, mx, my, mw, mh, sX, sTop, sBot) {
   slEl.style.top = ((sTop + sBot) / 2 - 14) + "px";
   zpEl.style.left = (sX - 12) + "px"; zpEl.style.top = (sTop - 26) + "px";
   zmEl.style.left = (sX - 12) + "px"; zmEl.style.top = (sBot + 6) + "px";
-  gmEl.style.left = mx + "px"; gmEl.style.top = my + "px";
-  gmEl.style.width = mw + "px"; gmEl.style.height = mh + "px";
+  tmEl.style.left = mx + "px"; tmEl.style.top = my + "px";
+  tmEl.style.width = mw + "px"; tmEl.style.height = mh + "px";
+  if (lMap && mapMode) lMap.invalidateSize();
 }
 
 slEl.addEventListener("input", () => {
   const v = +slEl.value;
-  if (mapMode) { if (gm) gm.setZoom(Math.round(3 + v * 0.18)); }   // map zoom 3..21
+  if (mapMode) { if (lMap) lMap.setZoom(Math.round(LMIN + v / 100 * (LMAX - LMIN))); }   // map zoom 3..19
   else zoomV = v;                                                  // canvas zoom 1x..64x
 });
 
-// drag to pan (canvas track view only; the Google map has its own gestures)
+// drag to pan (canvas track view only; the street map has its own gestures)
 let drag = null;
 const cvPos = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
 cv.addEventListener("pointerdown", e => {
@@ -574,109 +574,119 @@ const endDrag = () => { drag = null; };
 cv.addEventListener("pointerup", endDrag);
 cv.addEventListener("pointercancel", endDrag);
 
-// ----- Google Maps (needs the user's own API key, typed on the phone, never stored in this file) -----
-function withGoogle(cb) {
-  if (gmBad) { alert("Google 인증에 실패한 상태입니다.\n페이지를 새로고침한 뒤 다시 시도해 주세요."); setMapMode(false); return; }
-  const ready = () => {
-    const done = lib => { GM = lib || google.maps; cb(); };
-    if (google.maps.importLibrary) google.maps.importLibrary("maps").then(done, () => done(null));
-    else done(null);
+// ----- Street map: OpenStreetMap tiles shown with Leaflet. No API key, but it needs an internet connection. -----
+// Map rules (OSM tile policy): keep the "© OpenStreetMap contributors" credit visible, no bulk or offline tile download.
+const LMIN = 3, LMAX = 19;
+const LEAFLET_CSS = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css";
+const LEAFLET_JS = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js";
+const TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+
+function withLeaflet(cb) {
+  if (window.L && window.L.map) { cb(); return; }
+  if (lLoading) return;
+  lLoading = true;
+  let pending = 2, failed = false;
+  const done = () => { if (!failed && --pending === 0) { lLoading = false; cb(); } };
+  const fail = () => {
+    if (failed) return;
+    failed = true; lLoading = false; setMapMode(false);
+    alert("지도 라이브러리를 불러오지 못했습니다.\n인터넷 연결을 확인하세요.");
   };
-  if (window.google && window.google.maps) { ready(); return; }
-  if (gmLoading) return;
-  let key = "";
-  try { key = localStorage.getItem(GKEY) || ""; } catch (e) {}
-  if (!key) {
-    key = (prompt("Google Maps API 키를 붙여넣으세요.\n(키 만드는 방법은 README 참고)") || "").trim();
-    if (!key) { setMapMode(false); return; }
-    try { localStorage.setItem(GKEY, key); } catch (e) {}
-  }
-  gmLoading = true;
-  window.gm_authFailure = () => {
-    gmBad = true;
-    try { localStorage.removeItem(GKEY); } catch (e) {}
-    setMapMode(false);
-    alert("Google Maps 인증에 실패했습니다.\n키, 결제 설정, 허용 사이트(도메인)를 확인한 뒤 페이지를 새로고침하세요.");
-  };
-  window.__gmReady = () => { gmLoading = false; ready(); };
-  const s = document.createElement("script");
-  s.src = "https://maps.googleapis.com/maps/api/js?key=" + encodeURIComponent(key) + "&loading=async&callback=__gmReady&v=weekly";
-  s.async = true;
-  s.onerror = () => { gmLoading = false; setMapMode(false); alert("Google 지도를 불러오지 못했습니다.\n인터넷 연결을 확인하세요."); };
-  document.head.appendChild(s);
+  const css = document.createElement("link");
+  css.rel = "stylesheet"; css.href = LEAFLET_CSS; css.onload = done; css.onerror = fail;
+  document.head.appendChild(css);
+  const js = document.createElement("script");
+  js.src = LEAFLET_JS; js.async = true; js.onload = done; js.onerror = fail;
+  document.head.appendChild(js);
 }
 
 function curLatLng() {
   const g = gps;
-  if (g.has) return { lat: g.lat, lng: g.lon };
+  if (g.has) return [g.lat, g.lon];
   const p = g.pts[g.pts.length - 1];
-  return p ? { lat: p[0], lng: p[1] } : { lat: 37.5665, lng: 126.9780 };
+  return p ? [p[0], p[1]] : [37.5666103, 126.9783882];
 }
-const gmWeight = z => Math.max(1.5, 9 - (z - 8) * 0.55);          // thinner line as the map zooms in
+const lWeight = z => Math.max(1.5, 8 - (z - LMIN) * 0.4);          // thinner line as the map zooms in
+const dotHtml = c => '<div style="width:14px;height:14px;border-radius:50%;background:' + c + ';border:2px solid #000;box-sizing:border-box"></div>';
+const arrowHtml = d => '<svg width="26" height="26" viewBox="-13 -13 26 26" style="transform:rotate(' + d + 'deg);display:block">' +
+  '<path d="M0 -11 L-8 9 L0 4 L8 9 Z" fill="#ffd400" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+const mkIcon = (html, a) => L.divIcon({ html: html, className: "", iconSize: [a * 2, a * 2], iconAnchor: [a, a] });
 
 function initMap() {
-  if (gm) return;
-  gm = new GM.Map(gmEl, { center: curLatLng(), zoom: 17, disableDefaultUI: true, gestureHandling: "greedy", clickableIcons: false });
-  gmLine = new GM.Polyline({ map: gm, path: [], strokeColor: "#0a84ff", strokeOpacity: 0.95, strokeWeight: gmWeight(17), clickable: false });
-  gmStart = new GM.Circle({ map: gm, center: curLatLng(), radius: 3, fillColor: "#4cd964", fillOpacity: 1, strokeColor: "#000", strokeWeight: 2, clickable: false });
-  gmCur = new GM.Circle({ map: gm, center: curLatLng(), radius: 3, fillColor: "#ffd400", fillOpacity: 1, strokeColor: "#000", strokeWeight: 2, clickable: false });
-  gm.addListener("zoom_changed", onGmZoom);
-  gm.addListener("dragstart", () => { gmFollow = false; });
+  if (lMap) return;
+  lMap = L.map(tmEl, { zoomControl: false, minZoom: LMIN, maxZoom: LMAX, center: curLatLng(), zoom: 17 });
+  const tiles = L.tileLayer(TILE_URL, {
+    maxZoom: LMAX,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  }).addTo(lMap);
+  tiles.on("load", () => { lTiles = true; });
+  lLine = L.polyline([], { color: "#0a84ff", weight: lWeight(17), opacity: 0.95, lineCap: "round", lineJoin: "round", interactive: false }).addTo(lMap);
+  lStart = L.marker(curLatLng(), { icon: mkIcon(dotHtml("#4cd964"), 7), interactive: false, keyboard: false }).addTo(lMap);
+  lCur = L.marker(curLatLng(), { icon: mkIcon(dotHtml("#ffd400"), 7), interactive: false, keyboard: false, zIndexOffset: 1000 }).addTo(lMap);
+  lCurKey = "dot";
+  lMap.on("zoomend", onMapZoom);
+  lMap.on("dragstart", () => { lFollow = false; });
+  setTimeout(() => {
+    if (!lTiles && mapMode) alert("지도 타일을 불러오지 못했습니다.\n인터넷(데이터) 연결을 확인하세요.");
+  }, 12000);
 }
 
-function updGmMarkers(z) {
+function updMarkers() {
   const c = curLatLng();
-  const r = Math.max(0.3, 7 * 156543.03392 * Math.cos(c.lat * D2R) / Math.pow(2, z));   // about 7 px at any zoom
-  gmCur.setOptions({ center: c, radius: r });
+  lCur.setLatLng(c);
+  const dir = gps.course != null ? gps.course : (st.has ? st.heading : null);
+  const key = dir == null ? "dot" : String(Math.round(dir / 5) * 5);
+  if (key !== lCurKey) {
+    lCurKey = key;
+    lCur.setIcon(dir == null ? mkIcon(dotHtml("#ffd400"), 7) : mkIcon(arrowHtml(Math.round(dir / 5) * 5), 13));
+  }
   const p0 = gps.pts[0];
-  gmStart.setOptions({ center: p0 ? { lat: p0[0], lng: p0[1] } : c, radius: r * 0.8 });
+  lStart.setLatLng(p0 ? [p0[0], p0[1]] : c);
 }
 
-function onGmZoom() {
-  if (!gm) return;
-  const z = gm.getZoom();
-  if (typeof z !== "number") return;
-  slEl.value = String(Math.max(0, Math.min(100, (z - 3) / 18 * 100)));
-  gmLine.setOptions({ strokeWeight: gmWeight(z) });
-  updGmMarkers(z);
+function onMapZoom() {
+  if (!lMap) return;
+  const z = lMap.getZoom();
+  slEl.value = String(Math.max(0, Math.min(100, (z - LMIN) / (LMAX - LMIN) * 100)));
+  lLine.setStyle({ weight: lWeight(z) });
 }
 
-function updateGmTrack() {
-  if (!gm) return;
-  const path = gps.pts.map(p => ({ lat: p[0], lng: p[1] }));
-  if (gps.has) path.push({ lat: gps.lat, lng: gps.lon });
-  gmLine.setPath(path);
-  updGmMarkers(gm.getZoom() || 17);
-  if (gmFollow && gps.has) gm.panTo({ lat: gps.lat, lng: gps.lon });
+function updateMapTrack() {
+  if (!lMap) return;
+  const path = gps.pts.map(p => [p[0], p[1]]);
+  if (gps.has) path.push([gps.lat, gps.lon]);
+  lLine.setLatLngs(path);
+  updMarkers();
+  if (lFollow && gps.has) lMap.panTo(curLatLng());
 }
 
-function fitGm() {
+function fitMap() {
   const pts = gps.pts;
-  if (pts.length < 2) { gmFollow = true; gm.setCenter(curLatLng()); gm.setZoom(17); return; }
+  if (pts.length < 2) { lFollow = true; lMap.setView(curLatLng(), 17); return; }
   let n = -90, s = 90, e = -180, w = 180;
   for (const p of pts) { n = Math.max(n, p[0]); s = Math.min(s, p[0]); e = Math.max(e, p[1]); w = Math.min(w, p[1]); }
-  gmFollow = false;
-  gm.fitBounds({ north: n, south: s, east: e, west: w }, 24);
+  lFollow = false;
+  lMap.fitBounds([[s, w], [n, e]], { padding: [24, 24], maxZoom: 19 });
 }
 
 function setMapMode(on) {
   if (!on) {
-    mapMode = false; btnMap.textContent = "구글지도";
+    mapMode = false; btnMap.textContent = "지도";
     slEl.value = String(zoomV); lastPlace = "";
     return;
   }
-  withGoogle(() => {
+  withLeaflet(() => {
     mapMode = true; btnMap.textContent = "기본화면"; lastPlace = "";
     setTimeout(() => {                  // wait until the map box is visible and sized
-      initMap(); updateGmTrack(); fitGm(); onGmZoom();
+      initMap(); lMap.invalidateSize(); updateMapTrack(); fitMap(); onMapZoom();
     }, 150);
   });
 }
 btnMap.onclick = () => setMapMode(!mapMode);
-setInterval(() => { if (mapMode && gm && view === 1) updateGmTrack(); }, 1000);
+setInterval(() => { if (mapMode && lMap && view === 1) updateMapTrack(); }, 1000);
 
 document.getElementById("btnCtr").onclick = () => {
-  if (mapMode && gm) { gmFollow = true; gm.panTo(curLatLng()); }
+  if (mapMode && lMap) { lFollow = true; lMap.panTo(curLatLng()); }
   else { panX = 0; panY = 0; }
 };
 
