@@ -6,60 +6,32 @@
 <meta name="theme-color" content="#000000">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <title>Flight Instrument</title>
 <style>
   html, body { margin: 0; height: 100%; background: #05080c; color: #ccc; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
   #app { display: flex; flex-direction: column; height: 100%; }
-  #stage { flex: 1; min-height: 0; position: relative; }
-  canvas { width: 100%; height: 100%; display: block; touch-action: none; }
-  #nmap { position: absolute; display: none; z-index: 2; border-radius: 8px; overflow: hidden; background: #0b1016; }
-  .leaflet-container { background: #0b1016; font-family: inherit; }
-  .leaflet-control-attribution { background: rgba(11,16,22,.78) !important; color: #9fb0c0 !important; font-size: 10px !important; }
-  .leaflet-control-attribution a { color: #4fd8ff !important; }
-  #zoomSl { position: absolute; display: none; z-index: 400; margin: 0; height: 28px; padding: 0 8px; box-sizing: border-box; border-radius: 14px; background: rgba(0,0,0,.45); transform: rotate(-90deg); transform-origin: center; accent-color: #4fd8ff; touch-action: none; }
-  .zl { position: absolute; display: none; z-index: 400; width: 24px; text-align: center; color: #fff; font: bold 20px/20px sans-serif; text-shadow: 0 0 3px #000; pointer-events: none; }
-  #bar2 { flex: 1 1 100%; display: none; gap: 8px; }
-  #bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); background: #10151b; border-top: 1px solid #222b35; }
-  #top { flex: 1 1 100%; display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #9fb0c0; min-width: 0; }
-  #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #ver { color: #56636f; margin-left: 8px; flex: none; font-size: 11px; }
-  button { flex: 1 1 0; font-size: 14px; padding: 9px 6px; border: 0; border-radius: 8px; background: #1f6feb; color: #fff; cursor: pointer; }
-  @media (orientation: landscape) {
-    #top { flex: 1 1 0; }
-    button { flex: 0 0 auto; padding: 9px 12px; }
-    #bar2 button { flex: 1 1 0; }
-  }
+  #stage { flex: 1; min-height: 0; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: #10151b; border-top: 1px solid #222b35; }
+  #status { flex: 1; font-size: 13px; color: #9fb0c0; }
+  button { font-size: 14px; padding: 9px 13px; border: 0; border-radius: 8px; background: #1f6feb; color: #fff; }
   button.sec { background: #2b3540; }
-  button.on { background: #238636; }
-  #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px; text-align: center; background: rgba(0,0,0,.92); font-size: 16px; line-height: 1.6; z-index: 500; }
+  #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px; text-align: center; background: rgba(0,0,0,.92); font-size: 16px; line-height: 1.6; }
 </style>
 </head>
 <body>
 <div id="app">
-  <div id="stage">
-    <canvas id="cv"></canvas>
-    <div id="nmap"></div>
-    <input id="zoomSl" type="range" min="0" max="100" step="1" value="0" aria-label="확대/축소">
-    <span id="zp" class="zl">+</span><span id="zm" class="zl">&minus;</span>
-  </div>
+  <div id="stage"><canvas id="cv"></canvas></div>
   <div id="bar">
-    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v5</div></div>
+    <div id="status">연결 안 됨</div>
+    <div id="ver" style="font-size:11px;color:#56636f">PFD v2</div>
     <button id="btnConnect">연결</button>
     <button id="btnZero" class="sec">고도 0</button>
     <button id="btnDemo" class="sec">데모</button>
-    <button id="btnView" class="sec">궤적</button>
-    <div id="bar2">
-      <button id="btnMap" class="sec">OSM 지도</button>
-      <button id="btnCtr" class="sec">중심</button>
-      <button id="btnKml" class="sec">KML 저장</button>
-      <button id="btnClr" class="sec">지움</button>
-    </div>
   </div>
 </div>
 <div id="msg"></div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
 "use strict";
 const DEVICE_NAME = "RPi5-Instrument";
@@ -78,16 +50,15 @@ const ctx = cv.getContext("2d");
 const $status = document.getElementById("status");
 const setStatus = s => { $status.textContent = s; };
 
+/* ---------------- drawing helpers ---------------- */
 function resize() {
   const dpr = window.devicePixelRatio || 1;
   const r = cv.getBoundingClientRect();
   cv.width = Math.round(r.width * dpr);
   cv.height = Math.round(r.height * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  if (mapMode && lMap) lMap.invalidateSize();
 }
 window.addEventListener("resize", resize);
-if (window.ResizeObserver) new ResizeObserver(resize).observe(document.getElementById("stage"));
 
 function txt(s, x, y, size, color, align, weight, fam) {
   ctx.font = (weight || "normal") + " " + size + "px " + (fam || FONT);
@@ -105,43 +76,39 @@ const pad2 = n => String(n).padStart(2, "0");
 const sgn = (v, d) => (v >= 0 ? "+" : "") + v.toFixed(d);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+/* ---------------- main layout ---------------- */
 function draw() {
   const w = cv.clientWidth, h = cv.clientHeight;
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#05080c"; ctx.fillRect(0, 0, w, h);
-  if (view !== 1) place(false);
 
-  if (w > h) {
+  if (w > h) {                                    // landscape
     const pw = w * 0.66;
     pfd(0, 0, pw, h);
     const aw = w - pw;
     const r = Math.min(aw * 0.40, h * 0.23);
-    if (view === 1) trackPanel(pw + 6, 6, aw - 12, h - 12);
-    else {
-      hsi(pw + aw / 2, h * 0.34, r);
-      cards(pw + 10, h * 0.66, aw - 20, h * 0.32, 2, 2);
-    }
-  } else {
+    hsi(pw + aw / 2, h * 0.34, r);
+    cards(pw + 10, h * 0.66, aw - 20, h * 0.32, 2, 2);
+  } else {                                        // portrait
     const ph = h * 0.56, ah = h - ph;
     pfd(0, 0, w, ph);
     const r = Math.min(w * 0.31, ah * 0.31);
-    if (view === 1) trackPanel(8, ph + 6, w - 16, ah - 12);
-    else {
-      hsi(w / 2, ph + ah * 0.50, r);
-      cards(8, ph + ah * 0.84, w - 16, ah * 0.14, 4, 1);
-    }
+    hsi(w / 2, ph + ah * 0.50, r);
+    cards(8, ph + ah * 0.84, w - 16, ah * 0.14, 4, 1);
   }
   requestAnimationFrame(draw);
 }
 
+/* ---------------- PFD (attitude + tapes) ---------------- */
 function pfd(x, y, W, H) {
   ctx.save();
   ctx.beginPath(); ctx.rect(x, y, W, H); ctx.clip();
   const cx = x + W / 2, cy = y + H * 0.46, k = H / 50, big = Math.max(W, H) * 2;
 
+  // sky / ground + pitch ladder
   ctx.save();
   ctx.translate(cx, cy); ctx.rotate(-st.roll * D2R);
-  const off = st.pitch * k;
+  const off = st.pitch * k;                       // nose up -> horizon goes down
   let g = ctx.createLinearGradient(0, off - H * 0.8, 0, off);
   g.addColorStop(0, "#0d4585"); g.addColorStop(1, "#63b4f0");
   ctx.fillStyle = g; ctx.fillRect(-big, -big + off, 2 * big, big);
@@ -166,6 +133,7 @@ function pfd(x, y, W, H) {
   }
   ctx.restore();
 
+  // roll scale (turns with the horizon) + fixed pointer
   const R = H * 0.36;
   ctx.save();
   ctx.translate(cx, cy); ctx.rotate(-st.roll * D2R);
@@ -182,6 +150,7 @@ function pfd(x, y, W, H) {
   ctx.beginPath(); ctx.moveTo(cx, cy - R + 2); ctx.lineTo(cx - R * 0.06, cy - R + R * 0.12); ctx.lineTo(cx + R * 0.06, cy - R + R * 0.12);
   ctx.closePath(); ctx.fill(); ctx.stroke();
 
+  // fixed aircraft symbol
   const wing = W * 0.20, in_ = W * 0.07, drop = H * 0.03;
   for (const pass of [0, 1]) {
     ctx.strokeStyle = pass === 0 ? "#000" : "#ffd400";
@@ -213,7 +182,7 @@ function tapeGeom(x, y, W, H) {
 
 function altTape(x, y, W, H) {
   const { ty, th, mid } = tapeGeom(x, y, W, H);
-  const tw = Math.max(76, W * 0.20), tx = x + W - tw - W * 0.012, ppu = th / 100;
+  const tw = Math.max(76, W * 0.20), tx = x + W - tw - W * 0.012, ppu = th / 100; // 100 m visible
   const fs = Math.max(11, H * 0.03);
   ctx.save();
   ctx.beginPath(); ctx.rect(tx, ty, tw, th); ctx.clip();
@@ -287,5 +256,188 @@ function headingTape(x, y, W, H) {
   ctx.fillStyle = "#000"; ctx.fill(); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
   const hd = ((Math.round(st.heading) % 360) + 360) % 360;
   txt(String(hd).padStart(3, "0") + "°", cx, by + bh / 2, bh * 0.66, "#fff", "center", "bold", MONO);
-  ctx.fillStyle = "#ffd400"; ctx.beginPath();
-  ctx.moveTo(cx, sy + 1); ctx.lineTo(cx - 7, sy - 8); ctx.line
+  ctx.fillStyle = "#ffd400"; ctx.beginPath();           // pointer between box and tape
+  ctx.moveTo(cx, sy + 1); ctx.lineTo(cx - 7, sy - 8); ctx.lineTo(cx + 7, sy - 8); ctx.closePath(); ctx.fill();
+}
+
+/* ---------------- compass rose (HSI style) ---------------- */
+function hsi(cx, cy, r) {
+  ctx.fillStyle = "#0a0e13";
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.fill();
+
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(-st.heading * D2R);
+  for (let a = 0; a < 360; a += 5) {
+    const l30 = a % 30 === 0, l10 = a % 10 === 0;
+    const len = l30 ? r * 0.13 : l10 ? r * 0.09 : r * 0.05;
+    ctx.save(); ctx.rotate(a * D2R);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = l30 ? 2.5 : 1.2;
+    ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(0, -r + len); ctx.stroke();
+    if (l30) {
+      const lab = a === 0 ? "N" : a === 90 ? "E" : a === 180 ? "S" : a === 270 ? "W" : String(a / 10);
+      const card = a % 90 === 0;
+      txt(lab, 0, -r + len + r * 0.14, r * (card ? 0.20 : 0.15), card ? "#ffd400" : "#fff", "center", "bold");
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+
+  ctx.strokeStyle = "#4a5663"; ctx.lineWidth = Math.max(2, r * 0.03);
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.stroke();
+
+  // lubber line
+  ctx.fillStyle = "#ffd400"; ctx.strokeStyle = "#000"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(cx, cy - r + 2); ctx.lineTo(cx - r * 0.07, cy - r - r * 0.10); ctx.lineTo(cx + r * 0.07, cy - r - r * 0.10);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+
+  // aircraft symbol
+  ctx.strokeStyle = "#4fd8ff"; ctx.lineWidth = Math.max(2, r * 0.045); ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r * 0.38); ctx.lineTo(cx, cy + r * 0.30);
+  ctx.moveTo(cx - r * 0.28, cy + r * 0.02); ctx.lineTo(cx + r * 0.28, cy + r * 0.02);
+  ctx.moveTo(cx - r * 0.11, cy + r * 0.28); ctx.lineTo(cx + r * 0.11, cy + r * 0.28);
+  ctx.stroke();
+
+  // digital heading box
+  const hd = ((Math.round(st.heading) % 360) + 360) % 360;
+  const bw = r * 0.95, bh = r * 0.30, bx = cx - bw / 2, by = cy - r - r * 0.12 - bh;
+  rrect(bx, by, bw, bh, 5);
+  ctx.fillStyle = "#000"; ctx.fill(); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
+  txt(String(hd).padStart(3, "0") + "°", cx, by + bh / 2, bh * 0.68, "#fff", "center", "bold", MONO);
+  txt("HDG", bx - 4, by + bh / 2, bh * 0.38, "#9fb0c0", "right", "600");
+}
+
+/* ---------------- info cards ---------------- */
+function cards(x, y, W, H, cols, rows) {
+  const items = [
+    ["TEMP \u00B0C", st.temp.toFixed(1)],
+    ["PRESS hPa", st.press.toFixed(1)],
+    ["ROLL \u00B0", sgn(st.roll, 1)],
+    ["PITCH \u00B0", sgn(st.pitch, 1)],
+  ];
+  const gap = 6, cw = (W - gap * (cols - 1)) / cols, ch = (H - gap * (rows - 1)) / rows;
+  items.forEach((it, i) => {
+    const cx0 = x + (i % cols) * (cw + gap), cy0 = y + Math.floor(i / cols) * (ch + gap);
+    rrect(cx0, cy0, cw, ch, 8);
+    ctx.fillStyle = "#0e141b"; ctx.fill(); ctx.strokeStyle = "#26303b"; ctx.lineWidth = 1; ctx.stroke();
+    const ls = Math.min(ch * 0.26, cw * 0.15, 15);
+    txt(it[0], cx0 + cw / 2, cy0 + ch * 0.26, Math.max(9, ls), "#8ea0b2", "center", "600");
+    const vsz = Math.min(ch * 0.46, cw / (it[1].length * 0.62 + 0.2));
+    txt(it[1], cx0 + cw / 2, cy0 + ch * 0.65, vsz, st.has ? "#4fd8ff" : "#4a5663", "center", "bold", MONO);
+  });
+}
+
+/* ---------------- data ---------------- */
+function apply(roll, pitch, heading, temp, alt, press) {
+  const now = performance.now() / 1000;
+  hist.push([now, alt]);
+  while (hist.length > 1 && now - hist[0][0] > 2) hist.shift();
+  const d = now - hist[0][0];
+  if (d > 0.5) st.vs += ((alt - hist[0][1]) / d - st.vs) * 0.3;
+
+  altRaw = alt;
+  st.roll = roll; st.pitch = pitch; st.heading = heading;
+  st.temp = temp; st.alt = alt - altOffset; st.press = press; st.has = true;
+}
+
+function parse(dv) {
+  if (dv.byteLength < 14) return;
+  apply(
+    dv.getInt16(0, true) / 100,
+    dv.getInt16(2, true) / 100,
+    dv.getInt16(4, true) / 10,
+    dv.getInt16(6, true) / 100,
+    dv.getInt32(8, true) / 100,
+    dv.getUint16(12, true) / 10
+  );
+}
+
+/* ---------------- Bluetooth ---------------- */
+let device = null, userDisconnect = false, demoTimer = null;
+
+async function openGatt() {
+  setStatus("연결 중...");
+  const server = await device.gatt.connect();
+  const svc = await server.getPrimaryService(SERVICE);
+  const chr = await svc.getCharacteristic(CHAR);
+  chr.addEventListener("characteristicvaluechanged", e => parse(e.target.value));
+  await chr.startNotifications();
+  setStatus("연결됨: " + (device.name || DEVICE_NAME));
+}
+
+function retry() {
+  if (userDisconnect || !device) return;
+  setStatus("연결 끊김, 재연결 중...");
+  setTimeout(async () => {
+    try { await openGatt(); } catch (e) { retry(); }
+  }, 2000);
+}
+
+async function connect() {
+  stopDemo();
+  userDisconnect = false;
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ name: DEVICE_NAME }],
+      optionalServices: [SERVICE],
+    });
+    device.addEventListener("gattserverdisconnected", retry);
+    await openGatt();
+    keepAwake();
+  } catch (e) {
+    if (e && e.name === "NotFoundError") setStatus("기기 선택이 취소되었습니다");
+    else setStatus("연결 실패: " + (e && e.message ? e.message : e));
+  }
+}
+
+let wakeLock = null;
+async function keepAwake() {
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && device) keepAwake(); });
+
+/* ---------------- demo ---------------- */
+function startDemo() {
+  if (demoTimer) return stopDemo();
+  userDisconnect = true;
+  if (device && device.gatt.connected) device.gatt.disconnect();
+  const t0 = performance.now();
+  setStatus("데모 모드 (가짜 데이터)");
+  demoTimer = setInterval(() => {
+    const t = (performance.now() - t0) / 1000;
+    const alt = 100 + 15 * Math.sin(t * 0.25);
+    apply(25 * Math.sin(t * 0.7), 12 * Math.sin(t * 0.5), (t * 20 + 40) % 360,
+          22 + 1.5 * Math.sin(t * 0.1), alt, 1013.25 * Math.pow(1 - alt / 44330, 5.255));
+  }, 100);
+}
+function stopDemo() {
+  if (!demoTimer) return;
+  clearInterval(demoTimer); demoTimer = null;
+  st.has = false; hist.length = 0; st.vs = 0;
+  setStatus("연결 안 됨");
+}
+
+/* ---------------- UI ---------------- */
+document.getElementById("btnConnect").onclick = connect;
+document.getElementById("btnDemo").onclick = startDemo;
+document.getElementById("btnZero").onclick = () => { altOffset = altRaw; st.alt = 0; };
+
+const msg = document.getElementById("msg");
+const wantDemo = location.search.indexOf("demo") >= 0;
+if (!navigator.bluetooth && !wantDemo) {
+  msg.style.display = "flex";
+  msg.innerHTML = "이 브라우저는 Web Bluetooth를 지원하지 않습니다.<br>안드로이드의 <b>크롬</b> 또는 삼성 인터넷으로 열어 주세요.<br>(아이폰 사파리는 지원하지 않습니다)<br><br>" +
+    "<button id='close'>데모만 보기</button>";
+  document.getElementById("close").onclick = () => { msg.style.display = "none"; startDemo(); };
+}
+
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+
+resize();
+requestAnimationFrame(draw);
+if (wantDemo) startDemo();
+</script>
+</body>
+</html>
