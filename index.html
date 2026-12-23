@@ -27,6 +27,15 @@
     #bar2 button { flex: 1 1 0; }
   }
   button.sec { background: #2b3540; }
+  #net { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 20px; background: rgba(0,0,0,.78); z-index: 20; }
+  #net .card { width: min(420px, 100%); background: #11181f; border: 1px solid #2b3540; border-radius: 14px; padding: 18px 18px 14px; font-size: 15px; line-height: 1.5; }
+  #net h3 { margin: 0 0 10px; font-size: 16px; color: #e6edf3; font-weight: 600; }
+  #net .row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid #1f2933; }
+  #net .row span:first-child { color: #9fb0c0; flex: none; }
+  #net .row b { font-family: ui-monospace,Menlo,Consolas,monospace; font-weight: 600; color: #e6edf3; text-align: right; word-break: break-all; }
+  #net .none { color: #6b7886; font-weight: 400; }
+  #net .hint { margin-top: 10px; font-size: 12px; color: #6b7886; line-height: 1.5; }
+  #net button { width: 100%; margin-top: 12px; }
   #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px; text-align: center; background: rgba(0,0,0,.92); font-size: 16px; line-height: 1.6; }
 </style>
 </head>
@@ -39,11 +48,12 @@
     <span id="zp" class="zl">+</span><span id="zm" class="zl">&minus;</span>
   </div>
   <div id="bar">
-    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v6</div></div>
+    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v8</div></div>
     <button id="btnConnect">연결</button>
     <button id="btnZero" class="sec">고도 0</button>
     <button id="btnDemo" class="sec">데모</button>
     <button id="btnView" class="sec">궤적</button>
+    <button id="btnNet" class="sec">IP</button>
     <div id="bar2">
       <button id="btnMap" class="sec">지도</button>
       <button id="btnCtr" class="sec">중심</button>
@@ -52,6 +62,12 @@
     </div>
   </div>
 </div>
+<div id="net"><div class="card">
+  <h3>라즈베리파이 네트워크</h3>
+  <div id="netBody"></div>
+  <div class="hint">SSH 접속: <b>ssh 사용자@IP주소</b><br>3초마다 갱신됩니다.</div>
+  <button id="netClose" class="sec">닫기</button>
+</div></div>
 <div id="msg"></div>
 
 <script>
@@ -59,6 +75,7 @@
 const DEVICE_NAME = "RPi5-Instrument";
 const SERVICE = "12345678-1234-5678-1234-56789abcdef0";
 const CHAR    = "12345678-1234-5678-1234-56789abcdef1";
+const NETCHR  = "12345678-1234-5678-1234-56789abcdef2";
 const D2R = Math.PI / 180;
 const FONT = "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif";
 const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,'Roboto Mono','DejaVu Sans Mono',monospace";
@@ -115,7 +132,7 @@ function draw() {
     if (view === 1) trackPanel(pw + 6, 6, aw - 12, h - 12);
     else {
       hsi(pw + aw / 2, h * 0.34, r);
-      cards(pw + 10, h * 0.66, aw - 20, h * 0.32, 2, 2);
+      cards(pw + 10, h * 0.66, aw - 20, h * 0.32, 3, 2);
     }
   } else {                                        // portrait
     const ph = h * 0.56, ah = h - ph;
@@ -124,7 +141,7 @@ function draw() {
     if (view === 1) trackPanel(8, ph + 6, w - 16, ah - 12);
     else {
       hsi(w / 2, ph + ah * 0.50, r);
-      cards(8, ph + ah * 0.84, w - 16, ah * 0.14, 4, 1);
+      cards(8, ph + ah * 0.84, w - 16, ah * 0.14, 5, 1);
     }
   }
   requestAnimationFrame(draw);
@@ -345,6 +362,7 @@ function cards(x, y, W, H, cols, rows, custom) {
     ["PRESS hPa", st.press.toFixed(1)],
     ["ROLL \u00B0", sgn(st.roll, 1)],
     ["PITCH \u00B0", sgn(st.pitch, 1)],
+    ["CPU \u00B0C", cpuT == null ? "--" : cpuT.toFixed(1), cpuT != null, cpuColor(cpuT)],
   ];
   const gap = 6, cw = (W - gap * (cols - 1)) / cols, ch = (H - gap * (rows - 1)) / rows;
   items.forEach((it, i) => {
@@ -354,7 +372,7 @@ function cards(x, y, W, H, cols, rows, custom) {
     const ls = Math.min(ch * 0.26, cw * 0.15, 15);
     txt(it[0], cx0 + cw / 2, cy0 + ch * 0.26, Math.max(9, ls), "#8ea0b2", "center", "600");
     const vsz = Math.min(ch * 0.46, cw / (it[1].length * 0.62 + 0.2));
-    txt(it[1], cx0 + cw / 2, cy0 + ch * 0.65, vsz, (it[2] !== undefined ? it[2] : st.has) ? "#4fd8ff" : "#4a5663", "center", "bold", MONO);
+    txt(it[1], cx0 + cw / 2, cy0 + ch * 0.65, vsz, (it[2] !== undefined ? it[2] : st.has) ? (it[3] || "#4fd8ff") : "#4a5663", "center", "bold", MONO);
   });
 }
 
@@ -745,9 +763,54 @@ async function openGatt() {
   chr.addEventListener("characteristicvaluechanged", e => parse(e.target.value));
   await chr.startNotifications();
   setStatus("연결됨: " + (device.name || DEVICE_NAME));
+  netChr = null; netInfo = null;
+  try { netChr = await svc.getCharacteristic(NETCHR); } catch (e) { netChr = null; } // older Pi script: no IP info
+  startNetPoll();
 }
 
+/* ---------------- Pi network info (IP) ---------------- */
+let netChr = null, netInfo = null, netTimer = null, cpuT = null;
+async function readNet() {
+  if (!netChr || !device || !device.gatt.connected) return;
+  try {
+    const dv = await netChr.readValue();
+    netInfo = JSON.parse(new TextDecoder().decode(dv));
+    cpuT = (typeof netInfo.c === "number") ? netInfo.c : null;
+    const ip = netInfo.w || netInfo.f;
+    if (!demoTimer) setStatus("연결됨: " + (device.name || DEVICE_NAME) + (ip ? " · " + ip : " · IP 없음"));
+    renderNet();
+  } catch (e) { /* ignore transient read errors */ }
+}
+function cpuColor(t) { return typeof t !== "number" ? "#4a5663" : t >= 80 ? "#ff5c5c" : t >= 70 ? "#ffb020" : "#4fd8ff"; }
+function startNetPoll() {
+  stopNetPoll();
+  readNet();
+  netTimer = setInterval(readNet, 3000);
+}
+function stopNetPoll() { if (netTimer) { clearInterval(netTimer); netTimer = null; } }
+function renderNet() {
+  const el = document.getElementById("netBody");
+  const row = (k, v, extra) => '<div class="row"><span>' + k + '</span><b>' +
+    (v ? v + (extra ? ' <span style="color:#9fb0c0;font-weight:400">(' + extra + ')</span>' : '') : '<span class="none">연결 안 됨</span>') + '</b></div>';
+  if (demoTimer) { netInfo = { h: "raspberrypi", w: "192.168.0.10", f: "192.168.0.23", s: "DemoWiFi", c: 52.3 }; }
+  if (!netInfo) {
+    el.innerHTML = '<div class="row"><span class="none" style="color:#9fb0c0">' +
+      (netChr === null && device && device.gatt.connected ? "이 Pi 프로그램이 IP 전송을 지원하지 않습니다. flight_instrument.py를 최신 버전으로 바꿔 주세요." : "라즈베리파이에 먼저 연결해 주세요.") + '</span></div>';
+    return;
+  }
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  el.innerHTML = row("호스트", esc(netInfo.h || "")) + row("유선랜", esc(netInfo.w || "")) +
+                 row("무선랜", esc(netInfo.f || ""), netInfo.s ? esc(netInfo.s) : "") +
+                 '<div class="row"><span>CPU 온도</span><b style="color:' + cpuColor(netInfo.c) + '">' +
+                 (typeof netInfo.c === "number" ? netInfo.c.toFixed(1) + " \u00B0C" : '<span class="none">알 수 없음</span>') + '</b></div>';
+}
+const netEl = document.getElementById("net");
+document.getElementById("btnNet").onclick = () => { renderNet(); netEl.style.display = "flex"; readNet(); };
+document.getElementById("netClose").onclick = () => { netEl.style.display = "none"; };
+netEl.onclick = e => { if (e.target === netEl) netEl.style.display = "none"; };
+
 function retry() {
+  stopNetPoll(); cpuT = null;
   if (userDisconnect || !device) return;
   setStatus("연결 끊김, 재연결 중...");
   setTimeout(async () => {
@@ -790,6 +853,7 @@ function startDemo() {
   demoTimer = setInterval(() => {
     const t = (performance.now() - t0) / 1000;
     const alt = 100 + 15 * Math.sin(t * 0.25);
+    cpuT = 52 + 4 * Math.sin(t * 0.2);
     apply(25 * Math.sin(t * 0.7), 12 * Math.sin(t * 0.5), (t * 20 + 40) % 360,
           22 + 1.5 * Math.sin(t * 0.1), alt, 1013.25 * Math.pow(1 - alt / 44330, 5.255));
   }, 100);
@@ -798,7 +862,7 @@ function stopDemo() {
   if (!demoTimer) return;
   clearInterval(demoTimer); demoTimer = null;
   clearInterval(demoGpsTimer); demoGpsTimer = null; gps = gpsReal;
-  st.has = false; hist.length = 0; st.vs = 0;
+  st.has = false; hist.length = 0; st.vs = 0; cpuT = null;
   setStatus("연결 안 됨");
 }
 
