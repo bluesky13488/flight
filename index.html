@@ -48,7 +48,7 @@
     <span id="zp" class="zl">+</span><span id="zm" class="zl">&minus;</span>
   </div>
   <div id="bar">
-    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v10</div></div>
+    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v11</div></div>
     <button id="btnConnect">연결</button>
     <button id="btnZero" class="sec">고도 0</button>
     <button id="btnView" class="sec">궤적</button>
@@ -804,6 +804,7 @@ netEl.onclick = e => { if (e.target === netEl) netEl.style.display = "none"; };
 
 function retry() {
   stopNetPoll(); cpuT = null;
+  st.has = false; hist.length = 0; st.vs = 0;     // never keep showing stale readings after a disconnect
   if (userDisconnect || !device) return;
   setStatus("연결 끊김, 재연결 중...");
   setTimeout(async () => {
