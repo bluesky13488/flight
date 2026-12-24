@@ -48,7 +48,7 @@
     <span id="zp" class="zl">+</span><span id="zm" class="zl">&minus;</span>
   </div>
   <div id="bar">
-    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v13</div></div>
+    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v14</div></div>
     <button id="btnConnect">연결</button>
     <button id="btnZero" class="sec">고도 0</button>
     <button id="btnView" class="sec">궤적</button>
@@ -732,7 +732,7 @@ function apply(roll, pitch, heading, temp, alt, press) {
 
 function parse(dv) {
   if (dv.byteLength < 14) return;
-  if (netInfo && netInfo.n) return;          // Pi says "no sensors attached": never show readings
+  if (!sensorsOk()) return;                  // only trust readings from a new Pi program that reports real sensors
   apply(
     dv.getInt16(0, true) / 100,
     dv.getInt16(2, true) / 100,
@@ -756,8 +756,13 @@ async function openGatt() {
   setStatus("연결됨: " + (device.name || DEVICE_NAME));
   netChr = null; netInfo = null;
   try { netChr = await svc.getCharacteristic(NETCHR); } catch (e) { netChr = null; } // older Pi script: no IP info
+  if (!netChr) { st.has = false; setStatus("Pi 프로그램이 구버전입니다. flight_instrument.py를 교체하세요"); }
   startNetPoll();
 }
+
+/* Readings are shown only if the Pi program (v10+) says it has real sensors attached.
+   Older programs could send simulated numbers and cannot tell us, so they are ignored. */
+function sensorsOk() { return !!(netInfo && netInfo.v >= 10 && !netInfo.n); }
 
 /* ---------------- Pi network info (IP) ---------------- */
 let netChr = null, netInfo = null, netTimer = null, cpuT = null, netAutoOpen = false;
@@ -769,7 +774,7 @@ async function readNet() {
     const dv = await netChr.readValue();
     netInfo = JSON.parse(new TextDecoder().decode(dv));
     cpuT = (typeof netInfo.c === "number") ? netInfo.c : null;
-    if (netInfo.n) { st.has = false; hist.length = 0; st.vs = 0; }   // drop anything already shown
+    if (!sensorsOk()) { st.has = false; hist.length = 0; st.vs = 0; }   // drop anything already shown
     const ip = netInfo.w || netInfo.f;
     setStatus("연결됨 · " + (ip || "IP 없음") + (cpuT != null ? " · CPU " + cpuT.toFixed(1) + "\u00B0C" : ""));
     renderNet();
