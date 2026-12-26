@@ -48,7 +48,7 @@
     <span id="zp" class="zl">+</span><span id="zm" class="zl">&minus;</span>
   </div>
   <div id="bar">
-    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v15</div></div>
+    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v16</div></div>
     <button id="btnConnect">연결</button>
     <button id="btnZero" class="sec">고도 0</button>
     <button id="btnView" class="sec">궤적</button>
@@ -804,7 +804,7 @@ function renderNet() {
                  '<div class="row"><span>Pi 프로그램</span><b>' + (netInfo.v ? "v" + esc(netInfo.v) : '<span class="none" style="color:#ffb020">구버전</span>') + '</b></div>' +
                  ((netInfo.a && netInfo.a.length) ? '<div class="row"><span>전체 주소</span><b style="font-size:12px">' + netInfo.a.map(esc).join("<br>") + '</b></div>' : '') +
                  '<div class="row"><span>센서</span><b>' + (netInfo.n ? '<span style="color:#ffb020;font-weight:600">연결 안 됨</span>' : "연결됨" + (netInfo.k ? " · " + esc(netInfo.k) : "")) + '</b></div>' +
-                 (netInfo.q === 0 ? '<div class="row"><span>방위 교정</span><b style="color:#ffb020">필요 (Pi에서 --calibrate)</b></div>' : '') +
+                 (netInfo.q === 0 ? '<div class="row"><span>방위 교정</span><b style="color:#ffb020">필요 (README의 나침반 교정)</b></div>' : '') +
                  '<div class="row"><span>CPU 온도</span><b style="color:' + cpuColor(netInfo.c) + '">' +
                  (typeof netInfo.c === "number" ? netInfo.c.toFixed(1) + " \u00B0C" : '<span class="none">알 수 없음</span>') + '</b></div>';
 }
