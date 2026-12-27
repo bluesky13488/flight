@@ -53,7 +53,7 @@
     <span id="zp" class="zl">+</span><span id="zm" class="zl">&minus;</span>
   </div>
   <div id="bar">
-    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v17</div></div>
+    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v18</div></div>
     <button id="btnConnect">연결</button>
     <button id="btnZero" class="sec">영점</button>
     <button id="btnView" class="sec">궤적</button>
@@ -85,6 +85,8 @@ const CHAR    = "12345678-1234-5678-1234-56789abcdef1";
 const NETCHR  = "12345678-1234-5678-1234-56789abcdef2";
 const CMDCHR  = "12345678-1234-5678-1234-56789abcdef3";
 const D2R = Math.PI / 180;
+const COL_N = "#ff3b30", COL_S = "#3d9bff";     // N red, S blue (E / W stay yellow)
+const cardCol = lab => lab === "N" ? COL_N : lab === "S" ? COL_S : "#ffd400";
 const FONT = "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif";
 const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,'Roboto Mono','DejaVu Sans Mono',monospace";
 
@@ -302,7 +304,7 @@ function headingTape(x, y, W, H) {
     ctx.beginPath(); ctx.moveTo(xx, sy); ctx.lineTo(xx, sy + sh * (major ? 0.26 : 0.15)); ctx.stroke();
     if (major) {
       const lab = n === 0 ? "N" : n === 90 ? "E" : n === 180 ? "S" : n === 270 ? "W" : pad2(n / 10);
-      txt(lab, xx, sy + sh * 0.62, fs, n % 90 === 0 ? "#ffd400" : "#fff", "center", "600", MONO);
+      txt(lab, xx, sy + sh * 0.62, fs, n % 90 === 0 ? cardCol(lab) : "#fff", "center", "600", MONO);
     }
   }
   ctx.restore();
@@ -332,7 +334,7 @@ function hsi(cx, cy, r) {
     if (l30) {
       const lab = a === 0 ? "N" : a === 90 ? "E" : a === 180 ? "S" : a === 270 ? "W" : String(a / 10);
       const card = a % 90 === 0;
-      txt(lab, 0, -r + len + r * 0.14, r * (card ? 0.20 : 0.15), card ? "#ffd400" : "#fff", "center", "bold");
+      txt(lab, 0, -r + len + r * 0.14, r * (card ? 0.20 : 0.15), card ? cardCol(lab) : "#fff", "center", "bold");
     }
     ctx.restore();
   }
@@ -523,7 +525,7 @@ function trackPanel(x, y, W, H) {
   const nx = mx + mw - 18, ny = my + 26;
   ctx.fillStyle = "#ff5a4f"; ctx.beginPath();
   ctx.moveTo(nx, ny - 10); ctx.lineTo(nx - 6, ny + 4); ctx.lineTo(nx + 6, ny + 4); ctx.closePath(); ctx.fill();
-  txt("N", nx, ny - 18, 13, "#fff", "center", "bold");
+  txt("N", nx, ny - 18, 13, COL_N, "center", "bold");
 
   const ok = g.has;
   cards(x + 6, y + H - ih, W - 12, ih - 6, 3, 2, [
