@@ -27,8 +27,8 @@
     #bar2 button { flex: 1 1 0; }
   }
   button.sec { background: #2b3540; }
-  #net { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 20px; background: rgba(0,0,0,.78); z-index: 20; }
-  #net .card { width: min(420px, 100%); background: #11181f; border: 1px solid #2b3540; border-radius: 14px; padding: 18px 18px 14px; font-size: 15px; line-height: 1.5; }
+  #net { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 10px; background: rgba(0,0,0,.78); z-index: 20; }
+  #net .card { width: min(420px, 100%); background: #11181f; border: 1px solid #2b3540; border-radius: 14px; padding: 14px 18px 12px; font-size: 15px; line-height: 1.4; max-height: 100%; overflow-y: auto; }
   #net h3 { margin: 0 0 10px; font-size: 16px; color: #e6edf3; font-weight: 600; }
   #net .row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid #1f2933; }
   #net .row span:first-child { color: #9fb0c0; flex: none; }
@@ -36,6 +36,11 @@
   #net .none { color: #6b7886; font-weight: 400; }
   #net .hint { margin-top: 10px; font-size: 12px; color: #6b7886; line-height: 1.5; }
   #net button { width: 100%; margin-top: 12px; }
+  #net .act { display: flex; gap: 8px; margin-top: 12px; }
+  #net .act button { margin-top: 0; width: auto; flex: 1 1 0; }
+  #net button.warn { background: #b3261e; }
+  #net button:disabled { opacity: .4; }
+  #net .res { margin-top: 8px; min-height: 1.4em; font-size: 13px; color: #4fd8ff; }
   #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px; text-align: center; background: rgba(0,0,0,.92); font-size: 16px; line-height: 1.6; }
 </style>
 </head>
@@ -48,9 +53,9 @@
     <span id="zp" class="zl">+</span><span id="zm" class="zl">&minus;</span>
   </div>
   <div id="bar">
-    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v16</div></div>
+    <div id="top"><div id="status">연결 안 됨</div><div id="ver">PFD v17</div></div>
     <button id="btnConnect">연결</button>
-    <button id="btnZero" class="sec">고도 0</button>
+    <button id="btnZero" class="sec">영점</button>
     <button id="btnView" class="sec">궤적</button>
     <button id="btnNet" class="sec">IP</button>
     <div id="bar2">
@@ -64,6 +69,9 @@
 <div id="net"><div class="card">
   <h3>라즈베리파이 네트워크</h3>
   <div id="netBody"></div>
+  <div class="act"><button id="netZero" class="sec">영점 보정</button><button id="netZeroOff" class="sec">보정 해제</button></div>
+  <div class="act"><button id="netOff" class="warn">Pi 종료 (Shutdown)</button></div>
+  <div class="res" id="netRes"></div>
   <div class="hint">SSH 접속: <b>ssh 사용자@IP주소</b><br>3초마다 갱신됩니다.</div>
   <button id="netClose" class="sec">닫기</button>
 </div></div>
@@ -75,6 +83,7 @@ const DEVICE_NAME = "RPi5-Instrument";
 const SERVICE = "12345678-1234-5678-1234-56789abcdef0";
 const CHAR    = "12345678-1234-5678-1234-56789abcdef1";
 const NETCHR  = "12345678-1234-5678-1234-56789abcdef2";
+const CMDCHR  = "12345678-1234-5678-1234-56789abcdef3";
 const D2R = Math.PI / 180;
 const FONT = "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif";
 const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,'Roboto Mono','DejaVu Sans Mono',monospace";
@@ -754,8 +763,9 @@ async function openGatt() {
   chr.addEventListener("characteristicvaluechanged", e => parse(e.target.value));
   await chr.startNotifications();
   setStatus("연결됨: " + (device.name || DEVICE_NAME));
-  netChr = null; netInfo = null;
+  netChr = null; netInfo = null; cmdChr = null;
   try { netChr = await svc.getCharacteristic(NETCHR); } catch (e) { netChr = null; } // older Pi script: no IP info
+  try { cmdChr = await svc.getCharacteristic(CMDCHR); } catch (e) { cmdChr = null; } // Pi program older than v14: no commands
   if (!netChr) { st.has = false; setStatus("Pi 프로그램이 구버전입니다. flight_instrument.py를 교체하세요"); }
   startNetPoll();
 }
@@ -766,7 +776,62 @@ function sensorsOk() { return !!(netInfo && netInfo.v >= 10 && !netInfo.n); }
 
 /* ---------------- Pi network info (IP) ---------------- */
 let netChr = null, netInfo = null, netTimer = null, cpuT = null, netAutoOpen = false;
-let netBusy = false;
+let netBusy = false, cmdChr = null, cmdAt = 0;
+
+/* ---------------- commands to the Pi (zero point, shutdown) ---------------- */
+const $res = () => document.getElementById("netRes");
+function cmdOk() { return !!(cmdChr && device && device.gatt.connected && netInfo && netInfo.v >= 14); }
+async function sendCmd(text) {
+  if (!cmdOk()) { $res().textContent = "Pi 프로그램을 v14 이상으로 바꿔야 합니다"; return false; }
+  try {
+    await cmdChr.writeValueWithResponse(new TextEncoder().encode(text));
+    cmdAt = Date.now();
+    return true;
+  } catch (e) {
+    $res().textContent = "명령 전송 실패: " + (e && e.message ? e.message : e);
+    return false;
+  }
+}
+function afterCmd() { setTimeout(readNet, 500); setTimeout(readNet, 1500); }
+async function doZero() {
+  if (!cmdOk()) {                               // old Pi program: altitude only, on the phone
+    if (st.has) { altOffset = altRaw; st.alt = 0; }
+    return;
+  }
+  if (!sensorsOk()) { $res().textContent = "센서가 연결되어 있지 않습니다"; return; }
+  if (!confirm("지금 상태를 기준으로 고도, 좌우 기울기, 상하 기울기를 0으로 맞춥니다.\n\n계기판을 수평으로 놓고 움직이지 않는 상태에서 진행하세요.")) return;
+  if (await sendCmd("ZERO")) {
+    altOffset = 0; hist.length = 0; st.vs = 0;
+    $res().textContent = "영점 보정 완료 (Pi에 저장되어 재부팅 후에도 유지됩니다)";
+    afterCmd();
+  }
+}
+async function doZeroOff() {
+  if (!cmdOk()) { $res().textContent = "Pi 프로그램을 v14 이상으로 바꿔야 합니다"; return; }
+  if (!confirm("영점 보정을 해제하고 센서 원래 값으로 되돌릴까요?")) return;
+  if (await sendCmd("ZERO_RESET")) { altOffset = 0; hist.length = 0; st.vs = 0; $res().textContent = "보정을 해제했습니다"; afterCmd(); }
+}
+async function doShutdown() {
+  if (!cmdOk()) { $res().textContent = "Pi 프로그램을 v14 이상으로 바꿔야 합니다"; return; }
+  if (!netInfo.d) { $res().textContent = "Pi에 종료 권한이 없습니다. README의 'sudoers 설정'을 먼저 하세요"; return; }
+  if (!confirm("라즈베리파이를 종료(shutdown)합니다.\n전원을 다시 연결(또는 전원 버튼)해야 켜집니다.\n\n정말 종료할까요?")) return;
+  let cmd = "SHUTDOWN";
+  if (netInfo.p) {
+    const pin = prompt("종료 PIN을 입력하세요");
+    if (pin === null) return;
+    cmd += ":" + pin;
+  }
+  if (!(await sendCmd(cmd))) return;
+  $res().textContent = "종료 명령을 보냈습니다...";
+  setTimeout(readNet, 800);                    // shows "wrong pin" / "no permission" if refused
+  setTimeout(() => {
+    if (netInfo && netInfo.m === "shutting down") {
+      userDisconnect = true;                   // do not try to reconnect to a Pi that is powering off
+      setStatus("Pi 종료 중... 잠시 후 연결이 끊어집니다");
+      $res().textContent = "Pi 종료 중입니다. LED가 꺼지면 전원을 분리해도 됩니다.";
+    }
+  }, 1800);
+}
 async function readNet() {
   if (!netChr || !device || !device.gatt.connected || netBusy) return;   // one GATT read at a time
   netBusy = true;
@@ -778,6 +843,11 @@ async function readNet() {
     const ip = netInfo.w || netInfo.f;
     setStatus("연결됨 · " + (ip || "IP 없음") + (cpuT != null ? " · CPU " + cpuT.toFixed(1) + "\u00B0C" : ""));
     renderNet();
+    if (Date.now() - cmdAt < 6000 && netInfo.m && netInfo.m !== "shutting down") {
+      const T = { "wrong pin": "PIN이 맞지 않습니다", "no permission": "Pi에 종료 권한이 없습니다 (README의 sudoers 설정)",
+                  "no sensors": "센서가 없어 보정할 수 없습니다", "shutdown failed": "종료 명령 실행에 실패했습니다" };
+      $res().textContent = T[netInfo.m] || netInfo.m;
+    }
     if (netAutoOpen) { netAutoOpen = false; netEl.style.display = "flex"; }   // show Pi info right after the first connect
   } catch (e) { /* ignore transient read errors */ }
   netBusy = false;
@@ -804,11 +874,15 @@ function renderNet() {
                  '<div class="row"><span>Pi 프로그램</span><b>' + (netInfo.v ? "v" + esc(netInfo.v) : '<span class="none" style="color:#ffb020">구버전</span>') + '</b></div>' +
                  ((netInfo.a && netInfo.a.length) ? '<div class="row"><span>전체 주소</span><b style="font-size:12px">' + netInfo.a.map(esc).join("<br>") + '</b></div>' : '') +
                  '<div class="row"><span>센서</span><b>' + (netInfo.n ? '<span style="color:#ffb020;font-weight:600">연결 안 됨</span>' : "연결됨" + (netInfo.k ? " · " + esc(netInfo.k) : "")) + '</b></div>' +
+                 (netInfo.v >= 14 ? '<div class="row"><span>영점 보정</span><b>' + (netInfo.z ? "적용 중" : '<span class="none">없음</span>') + '</b></div>' : '') +
                  (netInfo.q === 0 ? '<div class="row"><span>방위 교정</span><b style="color:#ffb020">필요 (README의 나침반 교정)</b></div>' : '') +
                  '<div class="row"><span>CPU 온도</span><b style="color:' + cpuColor(netInfo.c) + '">' +
                  (typeof netInfo.c === "number" ? netInfo.c.toFixed(1) + " \u00B0C" : '<span class="none">알 수 없음</span>') + '</b></div>';
 }
 const netEl = document.getElementById("net");
+document.getElementById("netZero").onclick = doZero;
+document.getElementById("netZeroOff").onclick = doZeroOff;
+document.getElementById("netOff").onclick = doShutdown;
 document.getElementById("btnNet").onclick = () => { renderNet(); netEl.style.display = "flex"; readNet(); };
 document.getElementById("netClose").onclick = () => { netEl.style.display = "none"; };
 netEl.onclick = e => { if (e.target === netEl) netEl.style.display = "none"; };
@@ -849,7 +923,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 
 /* ---------------- UI ---------------- */
 document.getElementById("btnConnect").onclick = connect;
-document.getElementById("btnZero").onclick = () => { altOffset = altRaw; st.alt = 0; };
+document.getElementById("btnZero").onclick = () => { $res().textContent = ""; doZero(); };
 
 const btnView = document.getElementById("btnView"), btnClr = document.getElementById("btnClr");
 function setView(v) {
